@@ -3,7 +3,7 @@ import { verifySignature, processWebhookEvent, recordProcessedEvent, extractTele
 import crypto from 'crypto';
 
 describe('GitHub Webhook Service', () => {
-    const secret = 'test-secret-key-12345';
+    const secret = crypto.randomBytes(32).toString('hex');
     process.env.GITHUB_WEBHOOK_SECRET = secret;
 
     it('should verify valid HMAC SHA256 signatures', () => {

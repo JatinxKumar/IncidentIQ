@@ -1,3 +1,4 @@
+import { useSystemStatus } from '@/hooks/useSystemStatus';
 import { useState } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import { useLocation } from 'wouter';
@@ -29,7 +30,7 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
-  { label: 'Incidents', href: '/incidents', icon: AlertTriangle, badge: 3 },
+  { label: 'Incidents', href: '/incidents', icon: AlertTriangle },
   { label: 'Anomalies', href: '/anomalies', icon: Activity },
   { label: 'Models', href: '/models', icon: Brain },
   { label: 'Reports', href: '/reports', icon: FileBarChart },
@@ -43,6 +44,8 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const { user, logout } = useAuth();
   const [location, navigate] = useLocation();
+
+  const { health, activeCount: activeIncidentCount, mlAvailable } = useSystemStatus();
 
   const isActive = (href: string) => {
     if (href === '/') return location === '/';
@@ -111,9 +114,9 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
               >
                 <item.icon className={cn('h-[18px] w-[18px] flex-shrink-0', active ? 'text-cyan-400' : 'text-gray-500')} />
                 <span className="flex-1">{item.label}</span>
-                {item.badge && (
+                {item.href === '/incidents' && activeIncidentCount > 0 && (
                   <span className="min-w-[20px] h-5 flex items-center justify-center px-1.5 rounded-full bg-red-500/20 text-red-400 text-[11px] font-semibold">
-                    {item.badge}
+                    {activeIncidentCount}
                   </span>
                 )}
               </button>
@@ -188,14 +191,17 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
             {/* Notification badge (placeholder) */}
             <button className="relative p-2 rounded-lg text-gray-400 hover:text-gray-200 hover:bg-white/[0.04] transition-colors">
               <Bell className="h-[18px] w-[18px]" />
-              <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[#0a0e1a]" />
+              {activeIncidentCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[#0a0e1a]" />
+              )}
             </button>
 
-            {/* Status indicator */}
-            <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="text-[11px] font-medium text-emerald-400">All Systems Operational</span>
+            <div className={cn('flex items-center gap-2 px-3 py-1.5 rounded-lg text-[11px] font-medium',
+              health === 'Critical' ? 'bg-red-500/10 text-red-400' :
+              health === 'Healthy' ? 'bg-emerald-500/10 text-emerald-400' : 'bg-amber-500/10 text-amber-400')}>
+              {health}{activeIncidentCount > 0 && ' | ' + activeIncidentCount + ' active'}
             </div>
+            {mlAvailable === false && <span className="text-xs text-amber-400">ML unavailable</span>}
           </div>
         </header>
 

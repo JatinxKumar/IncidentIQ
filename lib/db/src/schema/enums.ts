@@ -82,6 +82,7 @@ export const incidentStatusEnum = pgEnum("incident_status", [
 export const incidentSourceEnum = pgEnum("incident_source", [
   "manual",
   "ml_detected",
+  "threshold_detected",
   "log_anomaly",
   "github",
 ]);

@@ -5,6 +5,9 @@ import { eq, and, desc } from 'drizzle-orm';
 import { z } from 'zod';
 import { GitHubService } from '../services/githubService.js';
 import { encryptToken, decryptToken } from '../utils/crypto.js';
+import { validateMonitorUrl, checkRepositoryUptime } from '../services/uptimeMonitorService.js';
+import crypto from 'crypto';
+import { createAgentKey } from '../utils/agentKey.js';
 
 /** Helper: fetch stored integration for a user */
 async function getUserIntegration(userId: string) {
@@ -234,7 +237,7 @@ export const disconnectRepository = async (req: Request, res: Response) => {
   try {
     const userId = (req as any).user?.id;
     if (!userId) return res.status(401).json({ error: 'Unauthenticated' });
-    const repoId = req.params.id;
+    const repoId = String(req.params.id);
     if (!repoId) return res.status(400).json({ error: 'Repository ID is required' });
     const updateResult = await db.update(repositoriesTable).set({ status: 'disconnected', disconnectedAt: new Date() }).where(and(eq(repositoriesTable.id, repoId), eq(repositoriesTable.userId, userId))).returning();
     if (updateResult.length === 0) return res.status(404).json({ error: 'Repository not found' });
@@ -242,5 +245,179 @@ export const disconnectRepository = async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Error disconnecting repository:', error);
     return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+/** POST /api/repositories/:id/monitoring/start */
+export const startRepositoryMonitoring = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id;
+    if (!userId) return res.status(401).json({ error: 'Unauthenticated' });
+    const repoId = String(req.params.id);
+    const { deploymentUrl } = req.body || {};
+
+    const rows = await db
+      .select()
+      .from(repositoriesTable)
+      .where(and(eq(repositoriesTable.id, repoId), eq(repositoriesTable.userId, userId)));
+    if (rows.length === 0) return res.status(404).json({ error: 'Repository not found' });
+
+    const targetUrl = deploymentUrl || rows[0].vercelDeploymentUrl;
+    if (!targetUrl) {
+      return res.status(400).json({ error: 'Deployment URL is required to start uptime monitoring' });
+    }
+    validateMonitorUrl(targetUrl);
+
+    const [updated] = await db
+      .update(repositoriesTable)
+      .set({
+        monitoringEnabled: true,
+        vercelDeploymentUrl: targetUrl,
+        status: 'connected',
+      })
+      .where(and(eq(repositoriesTable.id, repoId), eq(repositoriesTable.userId, userId)))
+      .returning();
+
+    const checkResult = await checkRepositoryUptime(updated);
+    return res.json({ repository: updated, initialCheck: checkResult });
+  } catch (error: any) {
+    return res.status(400).json({ error: error.message || 'Failed to start monitoring' });
+  }
+};
+
+/** POST /api/repositories/:id/monitoring/stop */
+export const stopRepositoryMonitoring = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id;
+    if (!userId) return res.status(401).json({ error: 'Unauthenticated' });
+    const repoId = String(req.params.id);
+
+    const [updated] = await db
+      .update(repositoriesTable)
+      .set({ monitoringEnabled: false })
+      .where(and(eq(repositoriesTable.id, repoId), eq(repositoriesTable.userId, userId)))
+      .returning();
+
+    if (!updated) return res.status(404).json({ error: 'Repository not found' });
+    return res.json({ repository: updated });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message || 'Failed to stop monitoring' });
+  }
+};
+
+/** POST /api/repositories/:id/agent-key */
+export const generateRepositoryAgentKey = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id;
+    if (!userId) return res.status(401).json({ error: 'Unauthenticated' });
+    const repoId = String(req.params.id);
+
+    const rows = await db
+      .select()
+      .from(repositoriesTable)
+      .where(and(eq(repositoriesTable.id, repoId), eq(repositoriesTable.userId, userId)));
+    if (rows.length === 0) return res.status(404).json({ error: 'Repository not found' });
+
+    const apiKey = createAgentKey(repoId, userId);
+
+    return res.json({ apiKey, repositoryId: repoId });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message || 'Failed to generate agent key' });
+  }
+};
+
+function signGitHubState(userId: string): string {
+  const secret = process.env.ENCRYPTION_KEY!;
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const ts = Date.now().toString();
+  const payload = `${nonce}.${ts}.${userId}`;
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function verifyGitHubState(state: string): { valid: boolean; userId?: string } {
+  try {
+    const parts = state.split('.');
+    if (parts.length !== 4) return { valid: false };
+    const [nonce, tsStr, userId, sig] = parts;
+    const ts = parseInt(tsStr, 10);
+    if (isNaN(ts) || Date.now() - ts > 15 * 60 * 1000 || Date.now() < ts) return { valid: false };
+    const secret = process.env.ENCRYPTION_KEY!;
+    const expected = crypto.createHmac('sha256', secret).update(`${nonce}.${tsStr}.${userId}`).digest('hex');
+    if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+      return { valid: false };
+    }
+    return { valid: true, userId };
+  } catch {
+    return { valid: false };
+  }
+}
+
+/** GET /api/repositories/github/oauth/connect */
+export const connectGitHubOAuth = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id;
+    if (!userId) return res.status(401).json({ error: 'Unauthenticated' });
+
+    const clientId = process.env.GITHUB_CLIENT_ID;
+    if (!clientId) {
+      return res.status(400).json({
+        error: 'GitHub OAuth is not configured on the server. GITHUB_CLIENT_ID is required.',
+        code: 'GITHUB_CONFIG_MISSING',
+      });
+    }
+
+    const state = signGitHubState(userId);
+    const redirectUri = process.env.GITHUB_CALLBACK_URL || `${req.protocol}://${req.get('host')}/api/repositories/github/oauth/callback`;
+    const url = new URL('https://github.com/login/oauth/authorize');
+    url.searchParams.set('client_id', clientId);
+    url.searchParams.set('redirect_uri', redirectUri);
+    url.searchParams.set('scope', 'repo read:user');
+    url.searchParams.set('state', state);
+
+    return res.json({ url: url.toString(), state });
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message || 'Failed to initiate GitHub OAuth' });
+  }
+};
+
+/** GET /api/repositories/github/oauth/callback */
+export const githubOAuthCallback = async (req: Request, res: Response) => {
+  try {
+    const { code, state, error } = req.query;
+    if (error) return res.status(400).json({ error: String(error), code: 'GITHUB_OAUTH_ERROR' });
+    if (!code || !state || typeof code !== 'string' || typeof state !== 'string') {
+      return res.status(400).json({ error: 'Missing code or state parameter', code: 'INVALID_CALLBACK' });
+    }
+
+    const stateCheck = verifyGitHubState(state);
+    if (!stateCheck.valid || !stateCheck.userId) {
+      return res.status(400).json({ error: 'Invalid or expired state parameter', code: 'CSRF_STATE_MISMATCH' });
+    }
+
+    const clientId = process.env.GITHUB_CLIENT_ID;
+    const clientSecret = process.env.GITHUB_CLIENT_SECRET;
+    if (!clientId || !clientSecret) {
+      return res.status(500).json({ error: 'GitHub OAuth credentials not configured' });
+    }
+
+    const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code }),
+    });
+    const tokenData = await tokenRes.json() as { access_token?: string; scope?: string; error_description?: string };
+    if (!tokenData.access_token) {
+      return res.status(400).json({ error: tokenData.error_description || 'Failed to exchange GitHub code' });
+    }
+
+    const service = new GitHubService(tokenData.access_token);
+    const ghUser = await service.getAuthenticatedUser();
+    await upsertUserIntegration(stateCheck.userId, String(ghUser.id), ghUser.login, tokenData.access_token, tokenData.scope);
+
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+    return res.redirect(`${frontendUrl}/repositories?github=connected`);
+  } catch (error: any) {
+    return res.status(500).json({ error: error.message || 'GitHub OAuth callback failed' });
   }
 };

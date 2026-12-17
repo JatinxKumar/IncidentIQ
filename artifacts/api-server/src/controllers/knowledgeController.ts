@@ -8,7 +8,7 @@ import {
    insertKnowledgeChunkSchema,
    insertIncidentKnowledgeLinkSchema
 } from '@workspace/db/schema';
-import { eq, desc } from 'drizzle-orm';
+import { eq, desc, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 
 // Simple in-memory placeholder for file processing (will be replaced with actual processing)
@@ -137,7 +137,7 @@ export const searchKnowledge = async (req: Request, res: Response) => {
     // Fetch all chunks for these documents
     const allChunks = await db.select()
       .from(knowledgeChunksTable)
-      .where(eq(knowledgeChunksTable.documentId, documentIds));
+      .where(inArray(knowledgeChunksTable.documentId, documentIds));
 
     // Simple text search (case-insensitive)
     const lowerQuery = query.toLowerCase();
@@ -198,7 +198,7 @@ export const linkKnowledgeToIncident = async (req: Request, res: Response) => {
  */
 export const getKnowledgeForIncident = async (req: Request, res: Response) => {
   try {
-    const incidentId = req.params.id;
+    const incidentId = String(req.params.id);
     if (!incidentId) {
       return res.status(400).json({ error: 'Incident ID is required' });
     }

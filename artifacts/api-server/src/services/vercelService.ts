@@ -33,6 +33,12 @@ export interface VercelTokenResponse {
   scope?: string;
 }
 
+type OAuthResponse = {
+  access_token: string; refresh_token?: string; expires_in?: number; team_id?: string;
+  user_id: string; token_type?: string; scope?: string;
+};
+type Profile = { id: string; username?: string; email?: string };
+
 export class VercelService {
   private token: string;
   private teamId?: string;
@@ -67,7 +73,7 @@ export class VercelService {
     if (!res.ok) {
       throw new Error(`Vercel API error (${res.status}): Failed to retrieve user profile`);
     }
-    const data = await res.json();
+    const data = await res.json() as Profile & { user?: Profile };
     return {
       id: data.user?.id || data.id,
       username: data.user?.username || data.username || 'vercel_user',
@@ -89,7 +95,7 @@ export class VercelService {
     if (!res.ok) {
       throw new Error(`Vercel API error (${res.status}): Failed to list projects`);
     }
-    const data = await res.json();
+    const data = await res.json() as { projects?: VercelProject[] };
     return data.projects || [];
   }
 
@@ -143,11 +149,11 @@ export class VercelService {
     });
 
     if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
+      const errBody = await res.json().catch(() => ({})) as { error_description?: string; error?: string };
       throw new Error(errBody.error_description || errBody.error || `Token exchange failed with status ${res.status}`);
     }
 
-    const data = await res.json();
+    const data = await res.json() as OAuthResponse;
     return {
       accessToken: data.access_token,
       refreshToken: data.refresh_token,
@@ -185,11 +191,11 @@ export class VercelService {
     });
 
     if (!res.ok) {
-      const errBody = await res.json().catch(() => ({}));
+      const errBody = await res.json().catch(() => ({})) as { error_description?: string; error?: string };
       throw new Error(errBody.error_description || errBody.error || `Token refresh failed with status ${res.status}`);
     }
 
-    const data = await res.json();
+    const data = await res.json() as OAuthResponse;
     return {
       accessToken: data.access_token,
       refreshToken: data.refresh_token, // Rotated new refresh token

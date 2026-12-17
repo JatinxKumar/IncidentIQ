@@ -71,11 +71,13 @@ async def readiness_check() -> JSONResponse:
         overall = "unavailable"
 
     # ── ML engine check ───────────────────────────────────────────────────────
-    # Phase 3: engine is not yet initialised — report as pending (not critical)
-    checks["ml_engine"] = ServiceCheck(
-        status="pending",
-        detail="ML models are loaded in Module 4",
-    )
+    try:
+        from .predict import load_model
+        await load_model()
+        checks["ml_engine"] = ServiceCheck(status="ok")
+    except Exception:
+        checks["ml_engine"] = ServiceCheck(status="unavailable", detail="Model load failed")
+        overall = "unavailable"
 
     # Build response
     response_body = HealthResponse(

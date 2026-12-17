@@ -2,6 +2,7 @@ import express from 'express';
 import {
   getVercelStatus,
   connectVercel,
+  connectVercelPAT,
   vercelCallback,
   disconnectVercel,
   syncVercelProjects,
@@ -16,6 +17,7 @@ router.get('/callback', vercelCallback);
 // Authenticated routes
 router.get('/status', authenticateToken, getVercelStatus);
 router.get('/connect', authenticateToken, connectVercel);
+router.post('/connect-pat', authenticateToken, connectVercelPAT);
 router.post('/disconnect', authenticateToken, disconnectVercel);
 router.post('/sync-projects', authenticateToken, syncVercelProjects);
 

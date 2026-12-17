@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useSystemStatus } from '@/hooks/useSystemStatus';
 import { useAuth } from '@/hooks/useAuth';
 import { useLocation } from 'wouter';
 import { cn } from '@/lib/utils';
@@ -28,6 +28,7 @@ import {
   ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar,
 } from 'recharts';
 import { EmptyState } from '@/components/common/EmptyState';
+import { LiveTelemetryPanel } from '@/components/LiveTelemetryPanel';
 import { SkeletonLoader } from '@/components/common/SkeletonLoader';
 
 interface Incident {
@@ -121,36 +122,12 @@ export function DashboardPage() {
   const { user } = useAuth();
   const [, navigate] = useLocation();
 
-  const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const fetchDashboardData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const token = localStorage.getItem('accessToken') || '';
-      const baseUrl = import.meta.env.VITE_API_URL || '/api';
-      const res = await fetch(`${baseUrl}/incidents`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (!res.ok) {
-        throw new Error(`Failed to fetch incidents (HTTP ${res.status})`);
-      }
-      const data = await res.json();
-      setIncidents(Array.isArray(data) ? data : []);
-    } catch (err: any) {
-      setError(err?.message || 'Backend API server unavailable');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchDashboardData();
-    const interval = setInterval(fetchDashboardData, 30_000);
-    return () => clearInterval(interval);
-  }, [fetchDashboardData]);
+  const status = useSystemStatus();
+  const incidents: Incident[] = status.incidents;
+  const loading = status.isLoading;
+  const error = status.error?.message;
+  const totalRepositories = status.data?.totalRepositories ?? null;
+  const fetchDashboardData = () => status.refetch();
 
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
@@ -158,9 +135,10 @@ export function DashboardPage() {
   // Derived metrics from REAL data
   const totalIncidents = incidents.length;
   const activeIncidents = incidents.filter(i => i.status === 'open' || i.status === 'investigating').length;
-  const criticalIncidents = incidents.filter(i => i.severity === 'critical').length;
+  const activeCriticalIncidents = incidents.filter(i => i.severity === 'critical' && (i.status === 'open' || i.status === 'investigating')).length;
+  const historicalCriticalIncidents = incidents.filter(i => i.severity === 'critical' && !(i.status === 'open' || i.status === 'investigating')).length;
   const resolvedIncidents = incidents.filter(i => i.status === 'resolved' || i.status === 'closed').length;
-  const healthScore = totalIncidents === 0 ? '100%' : `${Math.max(0, 100 - (criticalIncidents * 15 + activeIncidents * 5)).toFixed(1)}%`;
+  const healthLabel = status.health;
 
   // Severity breakdown
   const severityCounts = {
@@ -193,7 +171,7 @@ export function DashboardPage() {
     incidents.forEach(inc => {
       const d = inc.createdAt || inc.timestamp;
       if (d) {
-        const dateKey = new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        const dateKey = new Date(d).toLocaleDateString('en-GB', { month: 'short', day: 'numeric' });
         byDate[dateKey] = (byDate[dateKey] || 0) + 1;
       }
     });
@@ -257,14 +235,14 @@ export function DashboardPage() {
       ) : (
         <>
           {/* KPI Row */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             <KpiCard
               label="System Health"
-              value={healthScore}
+              value={healthLabel}
               icon={Shield}
-              accent="bg-gradient-to-br from-emerald-500 to-emerald-600"
-              trend={criticalIncidents === 0 ? 'up' : 'down'}
-              trendValue={criticalIncidents === 0 ? 'Healthy' : `${criticalIncidents} critical`}
+              accent={healthLabel === 'Healthy' ? 'bg-emerald-600' : healthLabel === 'Critical' ? 'bg-red-600' : 'bg-amber-600'}
+              trend={healthLabel === 'Healthy' ? 'up' : 'down'}
+              trendValue={status.mlAvailable === false ? 'ML unavailable' : undefined}
             />
             <KpiCard
               label="Active Incidents"
@@ -272,7 +250,7 @@ export function DashboardPage() {
               icon={AlertTriangle}
               accent="bg-gradient-to-br from-orange-500 to-red-500"
               trend={activeIncidents > 5 ? 'down' : 'up'}
-              trendValue={activeIncidents === 0 ? 'All clear' : `${activeIncidents} open`}
+              trendValue={activeIncidents === 0 ? 'All clear' : `${activeCriticalIncidents} active critical`}
             />
             <KpiCard
               label="Resolved"
@@ -283,13 +261,25 @@ export function DashboardPage() {
               trendValue={totalIncidents > 0 ? `${((resolvedIncidents / totalIncidents) * 100).toFixed(0)}% rate` : 'N/A'}
             />
             <KpiCard
-              label="Total Tracked"
+              label="Total Repositories"
+              value={totalRepositories ?? 'N/A'}
+              icon={GitBranch}
+              accent="bg-gradient-to-br from-violet-500 to-purple-600"
+              trend="stable"
+              trendValue={totalRepositories === null ? 'Unavailable' : 'Tracked'}
+            />
+            <KpiCard
+              label="Total Incidents Recorded"
               value={totalIncidents}
               icon={Server}
-              accent="bg-gradient-to-br from-violet-500 to-purple-600"
+              accent="bg-gradient-to-br from-cyan-500 to-blue-600"
+              trend="stable"
+              trendValue={`${historicalCriticalIncidents} historical critical`}
             />
           </div>
 
+          {/* Live Telemetry (repository-specific, auto-updating) */}
+          <LiveTelemetryPanel />
           {/* Charts Row */}
           {incidents.length > 0 && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -423,7 +413,7 @@ export function DashboardPage() {
                         <td className="py-2.5 px-3"><SeverityBadge severity={inc.severity} /></td>
                         <td className="py-2.5 px-3"><StatusBadge status={inc.status} /></td>
                         <td className="py-2.5 px-3 text-gray-500 text-[12px] whitespace-nowrap">
-                          {inc.createdAt || inc.timestamp ? new Date(inc.createdAt || inc.timestamp!).toLocaleString() : 'N/A'}
+                          {inc.createdAt || inc.timestamp ? new Date(inc.createdAt || inc.timestamp!).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : 'N/A'}
                         </td>
                       </tr>
                     ))}

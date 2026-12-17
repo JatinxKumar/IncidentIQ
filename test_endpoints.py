@@ -2,7 +2,9 @@
 import os
 import sys
 os.environ['DEBUG'] = 'False'
-os.environ['DATABASE_URL'] = 'postgresql://user:password@localhost:5432/incidentiq'
+if not os.getenv('DATABASE_URL_TEST'):
+    raise RuntimeError('Set DATABASE_URL_TEST for this isolated test')
+os.environ['DATABASE_URL'] = os.environ['DATABASE_URL_TEST']
 
 # Add ml_service to path so we can import main
 ml_service_dir = os.path.join(os.path.dirname(__file__), 'artifacts', 'artifacts', 'ml_service')

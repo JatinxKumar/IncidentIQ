@@ -1,8 +1,3 @@
-import 'dotenv/config';
-if (!process.env.ENCRYPTION_KEY) {
-  process.env.ENCRYPTION_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
-}
-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { encryptToken, decryptToken } from '../utils/crypto.js';
 import { VercelService } from '../services/vercelService.js';
@@ -18,7 +13,7 @@ describe('Phase 1 Deep Verification Suite', () => {
 
   describe('1. AES-256-GCM Encryption, Rotation & Security', () => {
     it('encrypts tokens and ensures plaintext is never present in encrypted output', () => {
-      const rawToken = 'vca_secretAccessToken123456789';
+      const rawToken = 'test-only-opaque-token';
       const encrypted = encryptToken(rawToken);
 
       expect(encrypted).not.toContain(rawToken);
@@ -27,7 +22,7 @@ describe('Phase 1 Deep Verification Suite', () => {
     });
 
     it('rejects tampered ciphertext with auth tag failure', () => {
-      const rawToken = 'ghp_SampleSecretTokenToProtect';
+      const rawToken = 'test-only-opaque-token';
       const encrypted = encryptToken(rawToken);
       const buf = Buffer.from(encrypted, 'base64');
       buf[buf.length - 2] ^= 0x55; // Tamper
@@ -38,7 +33,7 @@ describe('Phase 1 Deep Verification Suite', () => {
   describe('2. Vercel OAuth Authorization-Code Exchange (Mocked)', () => {
     beforeEach(() => {
       process.env.VERCEL_CLIENT_ID = 'test_client_id';
-      process.env.VERCEL_CLIENT_SECRET = 'test_client_secret';
+      process.env.VERCEL_CLIENT_SECRET = crypto.randomBytes(32).toString('hex');
     });
 
     it('exchanges code for access token and refresh token via official endpoint', async () => {
@@ -60,7 +55,7 @@ describe('Phase 1 Deep Verification Suite', () => {
         const params = new URLSearchParams(opts.body);
         expect(params.get('grant_type')).toBe('authorization_code');
         expect(params.get('client_id')).toBe('test_client_id');
-        expect(params.get('client_secret')).toBe('test_client_secret');
+        expect(params.get('client_secret')).toBe(process.env.VERCEL_CLIENT_SECRET);
         expect(params.get('code')).toBe('auth_code_xyz');
 
         return {

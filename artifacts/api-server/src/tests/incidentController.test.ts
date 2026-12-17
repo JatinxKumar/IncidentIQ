@@ -8,9 +8,9 @@ import { getIncidents, getIncidentById, createIncident } from '../controllers/in
 // Shared mock data — order matters:
 // [0] must match getIncidentById expectation, [1]/[2] must match getIncidents expectations
 const mockIncidents = [
-    { id: 3, title: 'Test Incident', severity: 'low', status: 'investigating' },
-    { id: 1, title: 'Test Incident 1', severity: 'medium', status: 'open' },
-    { id: 2, title: 'Test Incident 2', severity: 'high', status: 'resolved' }
+    { createdBy: 'test-user-id', id: 3, title: 'Test Incident', severity: 'low', status: 'investigating' },
+    { createdBy: 'test-user-id', id: 1, title: 'Test Incident 1', severity: 'medium', status: 'open' },
+    { createdBy: 'test-user-id', id: 2, title: 'Test Incident 2', severity: 'high', status: 'resolved' }
 ];
 
 // Mock the database
@@ -50,25 +50,28 @@ beforeEach(() => {
 describe('Incident Controller', () => {
     // Test GET /api/incidents
     it('should return all incidents', async () => {
-        const incident1 = { title: 'Test Incident 1', severity: 'medium', status: 'open' };
-        const incident2 = { title: 'Test Incident 2', severity: 'high', status: 'resolved' };
-        const req = { method: 'GET' } as unknown as Request;
-        const res = { json: vi.fn() } as unknown as Response;
+        const incident1 = { title: 'Test Incident 1', severity: 'medium', status: 'open', createdBy: 'test-user-id' };
+        const incident2 = { title: 'Test Incident 2', severity: 'high', status: 'resolved', createdBy: 'test-user-id' };
+        await db.insert(incidentsTable).values([incident1, incident2] as never);
+        const req = { method: 'GET', user: { id: 'test-user-id', role: 'admin' } } as unknown as Request;
+        const res = { json: vi.fn(), status: vi.fn().mockReturnThis() } as unknown as Response;
 
         await getIncidents(req, res);
 
         // Assert — check the actual call argument directly
         const jsonArg = (res.json as any).mock.calls[0][0] as any[];
-        expect(jsonArg).toContainEqual(incident1);
-        expect(jsonArg).toContainEqual(incident2);
+        expect(jsonArg).toEqual(expect.arrayContaining([
+            expect.objectContaining(incident1),
+            expect.objectContaining(incident2)
+        ]));
     });
 
     // Test GET /api/incidents/:id
     it('should return a specific incident by ID', async () => {
-        const incident = { title: 'Test Incident', severity: 'low', status: 'investigating' };
+        const incident = { title: 'Test Incident', severity: 'low', status: 'investigating', createdBy: 'test-user-id' };
         const result = await db.insert(incidentsTable).values(incident as never).returning();
         const id = result[0].id;
-        const req = { params: { id }, method: 'GET' } as unknown as Request;
+        const req = { params: { id }, method: 'GET', user: { id: 'test-user-id', role: 'admin' } } as unknown as Request;
         const res = { json: vi.fn(), status: vi.fn().mockReturnThis() } as unknown as Response;
 
         await getIncidentById(req, res);
@@ -79,7 +82,7 @@ describe('Incident Controller', () => {
     // Test POST /api/incidents
     it('should create a new incident', async () => {
         const newIncident = { title: 'New Incident', severity: 'critical', status: 'open' };
-        const req = { body: newIncident, method: 'POST' } as unknown as Request;
+        const req = { body: newIncident, method: 'POST', user: { id: 'test-user-id', role: 'admin' } } as unknown as Request;
         const res = { json: vi.fn(), status: vi.fn().mockReturnThis() } as unknown as Response;
 
         await createIncident(req, res);

@@ -1,5 +1,5 @@
 import { db } from '@workspace/db';
-import { incidentsTable } from '@workspace/db/src/schema/incidents';
+import { incidentsTable } from '@workspace/db/schema';
 import { eq } from 'drizzle-orm';
 
 export const incidentRepository = {
@@ -10,7 +10,8 @@ export const incidentRepository = {
 
     // Get a single incident by ID
     async getIncidentById(id: string) {
-        return db.select().from(incidentsTable).where(eq(incidentsTable.id, id)).first();
+        const [incident] = await db.select().from(incidentsTable).where(eq(incidentsTable.id, id)).limit(1);
+        return incident;
     },
 
     // Create a new incident
@@ -57,7 +58,7 @@ export const incidentRepository = {
     },
 
     // Helper: Get incidents by status
-    async getIncidentsByStatus(status: string) {
+    async getIncidentsByStatus(status: typeof incidentsTable.$inferSelect.status) {
         return db.select().from(incidentsTable).where(eq(incidentsTable.status, status));
     }
 };

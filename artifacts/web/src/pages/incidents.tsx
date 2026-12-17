@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useSystemStatus } from '@/hooks/useSystemStatus';
+import { useState, useMemo } from 'react';
 import { useLocation } from 'wouter';
 import { cn } from '@/lib/utils';
 import { Search, ChevronLeft, ChevronRight, AlertTriangle, ArrowUpDown, RefreshCw, AlertCircle, Plus } from 'lucide-react';
@@ -42,39 +43,16 @@ const PAGE_SIZE = 8;
 
 export function IncidentsPage() {
   const [, navigate] = useLocation();
-  const [incidents, setIncidents] = useState<Incident[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const statusQuery = useSystemStatus();
+  const incidents: Incident[] = statusQuery.incidents;
+  const loading = statusQuery.isLoading;
+  const error = statusQuery.error?.message;
+  const fetchIncidents = () => statusQuery.refetch();
 
   const [search, setSearch] = useState('');
   const [severityFilter, setSeverityFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
-
-  const fetchIncidents = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const token = localStorage.getItem('accessToken') || '';
-      const baseUrl = import.meta.env.VITE_API_URL || '/api';
-      const res = await fetch(`${baseUrl}/incidents`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (!res.ok) {
-        throw new Error(`Failed to fetch incidents (HTTP ${res.status})`);
-      }
-      const data = await res.json();
-      setIncidents(Array.isArray(data) ? data : []);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to connect to backend server');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchIncidents();
-  }, [fetchIncidents]);
 
   const filtered = useMemo(() => {
     return incidents.filter((inc) => {

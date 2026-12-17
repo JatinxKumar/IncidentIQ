@@ -1,7 +1,12 @@
 import jwt from "jsonwebtoken";
 
-const getAccessSecret = () => process.env.JWT_ACCESS_SECRET || "default_access_secret_do_not_use_in_prod";
-const getRefreshSecret = () => process.env.JWT_REFRESH_SECRET || "default_refresh_secret_do_not_use_in_prod";
+function signingSecret(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(name + ' required');
+  return value;
+}
+const getAccessSecret = () => signingSecret('JWT_ACCESS_SECRET');
+const getRefreshSecret = () => signingSecret('JWT_REFRESH_SECRET');
 
 // Long-lived access token (effectively never expires as requested)
 const ACCESS_TOKEN_EXPIRATION = "100y";

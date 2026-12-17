@@ -12,7 +12,7 @@ import { VercelService, getVercelIntegration, getVercelTokenForUser } from '../s
  * Stateless and works seamlessly across multiple backend instances/restarts.
  */
 function generateSignedState(userId: string): string {
-  const secret = process.env.ENCRYPTION_KEY || 'incidentiq_fallback_secret_for_csrf';
+  const secret = process.env.ENCRYPTION_KEY!;
   const random = crypto.randomBytes(16).toString('hex');
   const timestamp = Date.now().toString();
   const payload = `${random}.${timestamp}.${userId}`;
@@ -34,7 +34,7 @@ function verifySignedState(state: string): { valid: boolean; userId?: string } {
       return { valid: false };
     }
 
-    const secret = process.env.ENCRYPTION_KEY || 'incidentiq_fallback_secret_for_csrf';
+    const secret = process.env.ENCRYPTION_KEY!;
     const payload = `${random}.${timestampStr}.${userId}`;
     const expectedSig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
 
@@ -74,6 +74,52 @@ export const getVercelStatus = async (req: Request, res: Response) => {
     });
   } catch (error: any) {
     return res.status(500).json({ error: error.message || 'Failed to check Vercel status' });
+  }
+};
+
+/**
+ * POST /api/integrations/vercel/connect-pat
+ * Connect Vercel using a Personal Access Token (PAT)
+ */
+export const connectVercelPAT = async (req: Request, res: Response) => {
+  try {
+    const userId = (req as any).user?.id;
+    if (!userId) return res.status(401).json({ error: 'Unauthenticated' });
+
+    const { token } = req.body || {};
+    if (!token || typeof token !== 'string' || !token.trim()) {
+      return res.status(400).json({ error: 'Vercel Personal Access Token is required' });
+    }
+
+    const service = new VercelService(token.trim());
+    const vercelUser = await service.getUser();
+    const encryptedToken = encryptToken(token.trim());
+
+    await db
+      .delete(userIntegrationsTable)
+      .where(and(eq(userIntegrationsTable.userId, userId), eq(userIntegrationsTable.provider, 'vercel')));
+
+    await db.insert(userIntegrationsTable).values({
+      userId,
+      provider: 'vercel',
+      providerAccountId: String(vercelUser.id),
+      username: vercelUser.username,
+      encryptedToken,
+      status: 'connected',
+      lastValidatedAt: new Date(),
+      metadata: { email: vercelUser.email || null },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const mapped = await mapUserRepositoriesToVercel(userId, service);
+    return res.json({
+      message: 'Vercel account connected successfully',
+      username: vercelUser.username,
+      mappedRepositories: mapped,
+    });
+  } catch (error: any) {
+    return res.status(400).json({ error: error.message || 'Failed to verify Vercel token' });
   }
 };
 

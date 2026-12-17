@@ -4,35 +4,18 @@ import app from '../app.js';
 import { db } from '@workspace/db';
 import { telemetryTable } from '@workspace/db/schema';
 import { eq } from 'drizzle-orm';
-import { createTestUser, createTestRepository, cleanupTestData } from './test-utils.js';
+import { testPassword, createTestUser, createTestRepository, cleanupTestData } from './test-utils.js';
 
-// Mock the ML service
-vi.mock('node-fetch', async () => {
-    const actual: any = await vi.importActual('node-fetch');
-    return {
-        default: vi.fn().mockImplementation((url: string, options?: any) => {
-            if (typeof url === 'string' && url.includes('/api/v1/predict')) {
-                return Promise.resolve({
-                    ok: true,
-                    json: () =>
-                        Promise.resolve({
-                            prediction: 1,
-                            confidence: 0.95,
-                            status: 'anomaly',
-                        }),
-                });
-            }
-            return actual.default(url, options);
-        }),
-    };
-});
-
+if (!process.env.DATABASE_URL_TEST) throw new Error('Set DATABASE_URL_TEST to an isolated test database');
 describe('Telemetry Controller', () => {
     let testUser: any;
     let testRepository: any;
     let authToken: string;
 
     beforeAll(async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true, json: async () => ({data: {prediction: 1, confidence: 0.95, anomaly_status: 'anomaly'}}),
+        }));
         // Create test user and repository
         testUser = await createTestUser();
         testRepository = await createTestRepository(testUser.id);
@@ -40,11 +23,12 @@ describe('Telemetry Controller', () => {
         // Get auth token
         const loginRes = await request(app)
             .post('/api/auth/login')
-            .send({ email: testUser.email, password: 'testpassword' });
+            .send({ email: testUser.email, password: testPassword });
         authToken = loginRes.body.accessToken;
     });
 
     afterAll(async () => {
+        vi.unstubAllGlobals();
         await cleanupTestData();
     });
 
@@ -84,7 +68,7 @@ describe('Telemetry Controller', () => {
             expect(storedTelemetry).toBeDefined();
             expect(Number(storedTelemetry.cpuUsage)).toBe(75.5);
             expect(res.body.prediction).toBeDefined();
-            expect(res.body.prediction.status).toBe('anomaly');
+            expect(res.body.prediction.data.anomaly_status).toBe('anomaly');
         });
 
         it('should reject missing required fields', async () => {
@@ -184,10 +168,8 @@ describe('Telemetry Controller', () => {
             const res = await request(app)
                 .get(`/api/telemetry/recent/${otherRepository.id}`)
                 .set('Authorization', `Bearer ${authToken}`)
-                .expect(200);
-
-            // Should return empty array (no access)
-            expect(res.body).toEqual([]);
+                .expect(404);
+            expect(res.body.error).toBe('Repository not found');
         });
     });
 });

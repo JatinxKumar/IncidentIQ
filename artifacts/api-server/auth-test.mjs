@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+const testPassword = randomBytes(24).toString('hex');
 /**
  * auth-test.mjs — IncidentIQ Auth Integration Tests
  * Run from artifacts/api-server/: node auth-test.mjs
@@ -7,9 +9,10 @@
 import jwt from "jsonwebtoken";
 
 const BASE = "http://localhost:3001/api";
-const ACCESS_SECRET = "incidentiq_access_secret_change_in_production_32chars";
-const REFRESH_SECRET = "incidentiq_refresh_secret_change_in_production_32chars";
+const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET;
+const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET;
 
+if (!ACCESS_SECRET || !REFRESH_SECRET) throw new Error('Set test JWT secrets');
 function makeToken(payload, secret, expiresIn = "15m") {
   return jwt.sign(payload, secret, { expiresIn });
 }
@@ -61,7 +64,7 @@ async function run() {
 
   section("B. Zod Input Validation");
 
-  const badEmail = await req("POST", "/auth/register", { email: "not-an-email", username: "validuser", password: "12345678" });
+  const badEmail = await req("POST", "/auth/register", { email: "not-an-email", username: "validuser", password: testPassword });
   if (badEmail.status === 400 && badEmail.body.error === "Validation Error")
     pass("Invalid email → 400 Validation Error");
   else fail("Invalid email should be 400", badEmail.body);
@@ -70,11 +73,11 @@ async function run() {
   if (shortPassword.status === 400) pass("Password < 8 chars → 400");
   else fail("Short password should be 400", shortPassword.body);
 
-  const shortUsername = await req("POST", "/auth/register", { email: "a@b.com", username: "ab", password: "password123" });
+  const shortUsername = await req("POST", "/auth/register", { email: "a@b.com", username: "ab", password: testPassword });
   if (shortUsername.status === 400) pass("Username < 3 chars → 400");
   else fail("Short username should be 400", shortUsername.body);
 
-  const badUsernameChars = await req("POST", "/auth/register", { email: "a@b.com", username: "user name!", password: "password123" });
+  const badUsernameChars = await req("POST", "/auth/register", { email: "a@b.com", username: "user name!", password: testPassword });
   if (badUsernameChars.status === 400) pass("Username with spaces/! → 400");
   else fail("Bad username chars should be 400", badUsernameChars.body);
 
@@ -84,12 +87,12 @@ async function run() {
 
   section("C. DB Error Handling (no local DB)");
 
-  const dbReg = await req("POST", "/auth/register", { email: "test@incidentiq.dev", username: "testuser", password: "TestPass@123" });
+  const dbReg = await req("POST", "/auth/register", { email: "test@incidentiq.dev", username: "testuser", password: testPassword });
   if (dbReg.status === 503)
     pass(`Register with no DB → 503 'Database unavailable' (no SQL leak) ✅`);
   else fail(`Expected 503 graceful DB error, got ${dbReg.status}`, dbReg.body);
 
-  const dbLogin = await req("POST", "/auth/login", { email: "test@incidentiq.dev", password: "TestPass@123" });
+  const dbLogin = await req("POST", "/auth/login", { email: "test@incidentiq.dev", password: testPassword });
   if (dbLogin.status === 503)
     pass(`Login with no DB → 503 'Database unavailable' (no SQL leak) ✅`);
   else fail(`Expected 503 graceful DB error, got ${dbLogin.status}`, dbLogin.body);

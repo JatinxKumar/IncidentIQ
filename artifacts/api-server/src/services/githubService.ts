@@ -81,6 +81,7 @@ export class GitHubService {
     return {
       id: response.data.id,
       login: response.data.login,
+      scopes: response.headers?.['x-oauth-scopes']?.split(',').map((scope: string) => scope.trim()),
       name: response.data.name,
       avatarUrl: response.data.avatar_url,
       htmlUrl: response.data.html_url

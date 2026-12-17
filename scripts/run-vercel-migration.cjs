@@ -1,9 +1,10 @@
+if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL required');
 const path = require('node:path');
-const pg = require(path.resolve(__dirname, '../node_modules/.pnpm/pg@8.22.0/node_modules/pg'));
+const pg = require(require.resolve('pg', { paths: [require('node:path').join(__dirname, '../lib/db')] }));
 
 async function main() {
   const client = new pg.Client({
-    connectionString: 'postgresql://postgres:Jatin%402007@localhost:5432/sentinel_ai'
+    connectionString: process.env.DATABASE_URL
   });
   await client.connect();
   console.log('Connected to PostgreSQL');

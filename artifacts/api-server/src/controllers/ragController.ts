@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { db } from '@workspace/db';
-import { knowledgeChunksTable, knowledgeDocumentsTable } from '@workspace/db/schema/knowledge';
-import { eq } from 'drizzle-orm';
+import { knowledgeChunksTable, knowledgeDocumentsTable } from '@workspace/db/schema';
+import { eq, desc, inArray } from 'drizzle-orm';
 
 /**
  * Simple embedding function using a local model placeholder.
@@ -79,7 +79,7 @@ export const searchSimilarChunks = async (req: Request, res: Response) => {
                 embedding: knowledgeChunksTable.embedding,
             })
             .from(knowledgeChunksTable)
-            .where(eq(knowledgeChunksTable.documentId, documentIds));
+            .where(inArray(knowledgeChunksTable.documentId, documentIds));
 
         // Calculate similarity scores
         const chunksWithScores = await Promise.all(
@@ -146,7 +146,7 @@ export const getUserDocuments = async (req: Request, res: Response) => {
             })
             .from(knowledgeDocumentsTable)
             .where(eq(knowledgeDocumentsTable.userId, userId))
-            .orderBy(knowledgeDocumentsTable.uploadedAt.desc());
+            .orderBy(desc(knowledgeDocumentsTable.uploadedAt));
 
         return res.json(documents);
     } catch (error) {
@@ -160,7 +160,7 @@ export const getUserDocuments = async (req: Request, res: Response) => {
  */
 export const getDocumentChunks = async (req: Request, res: Response) => {
     try {
-        const { documentId } = req.params;
+        const documentId = String(req.params.documentId);
         const userId = (req as any).user?.id;
 
         if (!userId) {

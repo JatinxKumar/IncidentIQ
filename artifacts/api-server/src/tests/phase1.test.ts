@@ -1,8 +1,3 @@
-import 'dotenv/config';
-if (!process.env.ENCRYPTION_KEY) {
-  process.env.ENCRYPTION_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
-}
-
 import { describe, it, expect } from 'vitest';
 import { encryptToken, decryptToken } from '../utils/crypto.js';
 import { VercelService } from '../services/vercelService.js';
@@ -10,7 +5,7 @@ import { VercelService } from '../services/vercelService.js';
 describe('Phase 1 - Security, Encryption, and Vercel Matching', () => {
   describe('AES-256-GCM Token Encryption', () => {
     it('encrypts and decrypts GitHub and Vercel tokens cleanly', () => {
-      const sampleToken = 'ghp_SampleGitHubPersonalAccessToken1234567890';
+      const sampleToken = 'test-only-opaque-token';
       const encrypted = encryptToken(sampleToken);
       expect(encrypted).not.toBe(sampleToken);
       expect(typeof encrypted).toBe('string');
@@ -20,7 +15,7 @@ describe('Phase 1 - Security, Encryption, and Vercel Matching', () => {
     });
 
     it('produces non-deterministic ciphertext (unique IV for each encryption)', () => {
-      const token = 'vercel_access_token_abc123';
+      const token = 'test-only-opaque-token';
       const enc1 = encryptToken(token);
       const enc2 = encryptToken(token);
       expect(enc1).not.toBe(enc2);
@@ -29,7 +24,7 @@ describe('Phase 1 - Security, Encryption, and Vercel Matching', () => {
     });
 
     it('rejects tampered ciphertext with an authentication tag error', () => {
-      const token = 'ghp_validToken123';
+      const token = 'test-only-opaque-token';
       const enc = encryptToken(token);
       const buf = Buffer.from(enc, 'base64');
       // Tamper with the ciphertext byte

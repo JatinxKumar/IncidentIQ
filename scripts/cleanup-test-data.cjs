@@ -1,14 +1,18 @@
-const { Client } = require('pg');
+const testUrl = process.env.DATABASE_URL_TEST;
+if (!testUrl || !new URL(testUrl).pathname.endsWith('_test') || testUrl === process.env.DATABASE_URL) {
+    throw new Error('Use a separate DATABASE_URL_TEST ending in _test');
+}
+const { Client } = require(require.resolve('pg', { paths: [require('path').join(__dirname, '../lib/db')] }));
 
 async function main() {
     const client = new Client({
-        connectionString: 'postgresql://postgres:Jatin%402007@localhost:5432/sentinel_ai'
+        connectionString: testUrl
     });
     await client.connect();
 
     const queries = [
         // Delete telemetry records
-        'DELETE FROM "telemetry"',
+        'DELETE FROM "telemetry" WHERE repository_id IN (SELECT id FROM repositories WHERE name = \'test-repo\')',
         // Delete test repositories
         'DELETE FROM "repositories" WHERE "name" = \'test-repo\'',
         // Delete test users

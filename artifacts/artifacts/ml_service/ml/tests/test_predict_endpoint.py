@@ -201,7 +201,7 @@ class TestPredictEndpoint(unittest.TestCase):
         self.assertEqual(model_info["model_name"], "RandomForestClassifier")
         self.assertEqual(model_info["algorithm"], "random_forest")
         self.assertEqual(model_info["feature_names"], self.FEATURES)
-        self.assertEqual(model_info["target_name"], "anomaly")
+        self.assertEqual(model_info["target_name"], joblib.load(self.MODEL_PATH)["target_name"])
         self.assertEqual(model_info["training_status"], "trained")
         self.assertGreater(model_info["model_size_bytes"], 0)
     
@@ -218,7 +218,9 @@ class TestPredictEndpoint(unittest.TestCase):
         
         # Check feature names match
         self.assertEqual(model['feature_names'], self.FEATURES)
-        self.assertEqual(model['target_name'], 'anomaly')
+        # The shipped forest uses 'label', the training pipeline uses 'anomaly'.
+        self.assertIn(model['target_name'], ('label', 'anomaly'))
+        self.assertEqual(list(model['model'].classes_), [0, 1])
         
         # Check model is a RandomForestClassifier
         from sklearn.ensemble import RandomForestClassifier

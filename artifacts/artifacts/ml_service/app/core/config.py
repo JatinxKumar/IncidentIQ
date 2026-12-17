@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+import secrets
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -53,7 +54,7 @@ class Settings(BaseSettings):
 
     # ─── Database ─────────────────────────────────────────────────────────────
     # Standard PostgreSQL URL, e.g.:
-    #   postgresql://user:pass@localhost:5432/incidentiq
+    #   postgresql://localhost:5432/incidentiq
     # Auto-provisioned by Replit; overridable for local dev via .env
     DATABASE_URL: str = ""
 
@@ -70,7 +71,7 @@ class Settings(BaseSettings):
     # ─── Security ─────────────────────────────────────────────────────────────
     # JWT secret — used in Module 6 (Authentication)
     # Must be set in production. Min 32 characters.
-    SECRET_KEY: str = "change-this-before-deploying-to-production"
+    SECRET_KEY: str = secrets.token_urlsafe(48)
 
     # JWT token expiry (minutes)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60

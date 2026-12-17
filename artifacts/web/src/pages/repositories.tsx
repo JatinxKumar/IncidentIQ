@@ -21,7 +21,10 @@ import {
   ChevronRight,
   Activity,
   Layers,
-  ChevronLeft
+  ChevronLeft,
+  Shield,
+  Server,
+  Settings
 } from 'lucide-react';
 import { EmptyState } from '@/components/common/EmptyState';
 import { SkeletonLoader } from '@/components/common/SkeletonLoader';
@@ -90,6 +93,9 @@ interface MonitoredRepo {
   lastScan?: string;
   incidentCount?: number;
   monitoringEnabled?: boolean;
+  vercelProjectId?: string | null;
+  vercelProjectName?: string | null;
+  vercelDeploymentUrl?: string | null;
   language?: string;
   createdAt?: string;
 }
@@ -115,6 +121,19 @@ export function RepositoriesPage() {
 
   // GitHub account & discovered repos state
   const [ghStatus, setGhStatus] = useState<GitHubAccountStatus>({ connected: false });
+  const [vercelStatus, setVercelStatus] = useState<{
+    connected: boolean;
+    username?: string;
+    teamId?: string | null;
+    lastValidatedAt?: string;
+  }>({ connected: false });
+  const [connectingVercel, setConnectingVercel] = useState(false);
+  const [syncingVercel, setSyncingVercel] = useState(false);
+  const [vercelPatModalOpen, setVercelPatModalOpen] = useState(false);
+  const [vercelPatInput, setVercelPatInput] = useState('');
+  const [connectingVercelPat, setConnectingVercelPat] = useState(false);
+  const [deploymentUrls, setDeploymentUrls] = useState<Record<string, string>>( {});
+  const [monitoringBusy, setMonitoringBusy] = useState<Record<string, boolean>>( {});
   const [discoveredRepos, setDiscoveredRepos] = useState<DiscoveredRepo[]>([]);
   const [discLoading, setDiscLoading] = useState(true);
   const [discPage, setDiscPage] = useState(1);
@@ -148,6 +167,21 @@ export function RepositoriesPage() {
     });
     return res;
   }, []);
+
+  // Check Vercel Connection Status
+  const checkVercelStatus = useCallback(async () => {
+    try {
+      const res = await authFetch('/integrations/vercel/status');
+      if (res.ok) {
+        const data = await res.json();
+        setVercelStatus(data);
+        return data;
+      }
+    } catch {
+      // ignore
+    }
+    return { connected: false };
+  }, [authFetch]);
 
   // Check GitHub Connection Status
   const checkStatus = useCallback(async () => {
@@ -239,6 +273,15 @@ export function RepositoriesPage() {
 
   // Initial loader
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('github') === 'connected') {
+      toast.success('GitHub account connected via OAuth');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+    if (params.get('vercel') === 'connected') {
+      toast.success('Vercel account connected via OAuth');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
     checkStatus().then((status) => {
       if (status?.connected) {
         fetchDiscovered(1);
@@ -246,9 +289,151 @@ export function RepositoriesPage() {
         setDiscLoading(false);
       }
     });
+    checkVercelStatus();
     fetchMonitored();
     fetchTimeline();
-  }, [checkStatus, fetchDiscovered, fetchMonitored, fetchTimeline]);
+  }, [checkStatus, checkVercelStatus, fetchDiscovered, fetchMonitored, fetchTimeline]);
+
+  // Handle GitHub OAuth Connect (default)
+  const handleConnectGitHubOAuth = async () => {
+    try {
+      const res = await authFetch('/repositories/github/oauth/connect');
+      const data = await res.json();
+      if (res.ok && data.url) {
+        window.location.href = data.url;
+        return;
+      }
+      if (data.code === 'GITHUB_CONFIG_MISSING') {
+        toast.info('GitHub OAuth is not configured on this server. You can connect using an optional Personal Access Token.');
+        setModalOpen(true);
+        return;
+      }
+      toast.error(data.error || 'Failed to start GitHub OAuth');
+    } catch {
+      setModalOpen(true);
+    }
+  };
+
+  // Handle Vercel OAuth Connect
+  const handleConnectVercel = async () => {
+    setConnectingVercel(true);
+    try {
+      const res = await authFetch('/integrations/vercel/connect');
+      const data = await res.json();
+      if (res.ok && data.url) {
+        window.location.href = data.url;
+        return;
+      }
+      toast.error(data.error || 'Vercel OAuth is not configured on the server');
+    } catch {
+      toast.error('Failed to initiate Vercel connection');
+    } finally {
+      setConnectingVercel(false);
+    }
+  };
+
+  // Handle Vercel PAT Connect (saved server-side, encrypted)
+  const handleConnectVercelPAT = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!vercelPatInput.trim()) return;
+    setConnectingVercelPat(true);
+    try {
+      const res = await authFetch('/integrations/vercel/connect-pat', {
+        method: 'POST',
+        body: JSON.stringify({ token: vercelPatInput.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to connect Vercel');
+      }
+      toast.success(`Vercel connected as @${data.username || 'user'}`);
+      setVercelPatInput('');
+      setVercelPatModalOpen(false);
+      await checkVercelStatus();
+      fetchMonitored();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to connect Vercel');
+    } finally {
+      setConnectingVercelPat(false);
+    }
+  };
+
+  const handleSyncVercelProjects = async () => {
+    setSyncingVercel(true);
+    try {
+      const res = await authFetch('/integrations/vercel/sync-projects', { method: 'POST' });
+      const data = await res.json();
+      if (res.ok) {
+        toast.success(`Synced Vercel projects (${data.mappedCount ?? 0} repositories matched)`);
+        fetchMonitored();
+        checkVercelStatus();
+      } else {
+        toast.error(data.error || 'Failed to sync Vercel projects');
+      }
+    } catch {
+      toast.error('Failed to sync Vercel projects');
+    } finally {
+      setSyncingVercel(false);
+    }
+  };
+
+  const handleDisconnectVercel = async () => {
+    if (!confirm('Disconnect Vercel account from IncidentIQ?')) return;
+    try {
+      const res = await authFetch('/integrations/vercel/disconnect', { method: 'POST' });
+      if (res.ok) {
+        toast.success('Vercel account disconnected');
+        setVercelStatus({ connected: false });
+        fetchMonitored();
+      }
+    } catch {
+      toast.error('Failed to disconnect Vercel');
+    }
+  };
+
+  // Start uptime monitoring for a tracked repository (requires deployment URL)
+  const handleStartMonitoring = async (repo: MonitoredRepo) => {
+    const deploymentUrl = (deploymentUrls[repo.id] ?? repo.vercelDeploymentUrl ?? '').trim();
+    if (!deploymentUrl) {
+      toast.error('Enter a deployment URL to start monitoring');
+      return;
+    }
+    setMonitoringBusy((prev) => ({ ...prev, [repo.id]: true }));
+    try {
+      const res = await authFetch(`/repositories/${repo.id}/monitoring/start`, {
+        method: 'POST',
+        body: JSON.stringify({ deploymentUrl }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to start monitoring');
+      }
+      toast.success(`Monitoring started for ${repo.name}`);
+      fetchMonitored();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to start monitoring');
+    } finally {
+      setMonitoringBusy((prev) => ({ ...prev, [repo.id]: false }));
+    }
+  };
+
+  // Stop uptime monitoring for a tracked repository
+  const handleStopMonitoring = async (repo: MonitoredRepo) => {
+    setMonitoringBusy((prev) => ({ ...prev, [repo.id]: true }));
+    try {
+      const res = await authFetch(`/repositories/${repo.id}/monitoring/stop`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to stop monitoring');
+      }
+      toast.success(`Monitoring stopped for ${repo.name}`);
+      fetchMonitored();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to stop monitoring');
+    } finally {
+      setMonitoringBusy((prev) => ({ ...prev, [repo.id]: false }));
+    }
+  };
 
   // Handle GitHub Token / OAuth Connection
   const handleConnectGitHub = async (e: React.FormEvent) => {
@@ -393,12 +578,21 @@ export function RepositoriesPage() {
                 </button>
               </>
             ) : (
-              <button
-                onClick={() => setModalOpen(true)}
-                className="px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs shadow-lg shadow-cyan-500/20 flex items-center gap-2 transition-all hover:scale-[1.02] active:scale-[0.98]"
-              >
-                <Github className="h-4 w-4" /> Connect GitHub Account
-              </button>
+              <>
+                <button
+                  onClick={handleConnectGitHubOAuth}
+                  className="px-4 py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs shadow-lg shadow-cyan-500/20 flex items-center gap-2 transition-all hover:scale-[1.02] active:scale-[0.98]"
+                >
+                  <Github className="h-4 w-4" /> Connect GitHub Account
+                </button>
+                <button
+                  onClick={() => setModalOpen(true)}
+                  className="px-3 py-2.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-gray-300 text-xs font-medium transition-colors"
+                  title="Optional: Connect using a Personal Access Token"
+                >
+                  Use PAT
+                </button>
+              </>
             )}
             <button
               onClick={() => setManualModalOpen(true)}
@@ -406,6 +600,76 @@ export function RepositoriesPage() {
             >
               <Plus className="h-3.5 w-3.5" /> Add URL
             </button>
+          </div>
+        </div>
+
+        {/* Vercel Integration Bar */}
+        <div className="mt-4 pt-4 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-lg bg-white/[0.05] border border-white/[0.08] flex items-center justify-center">
+              <Globe className="h-4 w-4 text-cyan-400" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-semibold text-white">Vercel Integration</span>
+                {vercelStatus.connected ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                    Connected ({vercelStatus.username || 'Vercel'})
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/[0.06] text-gray-400 border border-white/[0.08]">
+                    Not Connected
+                  </span>
+                )}
+              </div>
+              <p className="text-[12px] text-gray-400">
+                {vercelStatus.connected && vercelStatus.lastValidatedAt
+                  ? `Last synced: ${new Date(vercelStatus.lastValidatedAt).toLocaleString()}`
+                  : 'Connect Vercel to auto-discover production deployment URLs and project metrics.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {vercelStatus.connected ? (
+              <>
+                <button
+                  onClick={handleSyncVercelProjects}
+                  disabled={syncingVercel}
+                  className="px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] border border-white/[0.08] text-gray-200 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                >
+                  <RefreshCw className={cn('h-3.5 w-3.5', syncingVercel && 'animate-spin')} /> Sync Projects
+                </button>
+                <button
+                  onClick={() => setVercelPatModalOpen(true)}
+                  className="px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] border border-white/[0.08] text-gray-200 text-xs font-semibold transition-colors"
+                >
+                  Reconnect
+                </button>
+                <button
+                  onClick={handleDisconnectVercel}
+                  className="px-3 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 text-xs font-semibold transition-colors"
+                >
+                  Disconnect
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={() => setVercelPatModalOpen(true)}
+                  className="px-3.5 py-2 rounded-lg bg-white text-slate-950 hover:bg-gray-200 font-bold text-xs flex items-center gap-1.5 transition-colors"
+                >
+                  <Globe className="h-3.5 w-3.5" /> Connect Vercel PAT
+                </button>
+                <button
+                  onClick={handleConnectVercel}
+                  disabled={connectingVercel}
+                  className="px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] border border-white/[0.08] text-gray-200 text-xs font-semibold transition-colors"
+                >
+                  {connectingVercel ? 'Connecting...' : 'Connect via OAuth'}
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -500,6 +764,7 @@ export function RepositoriesPage() {
 
       {/* TAB 1: Discovered Repositories */}
       {activeTab === 'discovered' && (
+
         <div className="space-y-4">
           {!ghStatus.connected ? (
             <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-10 text-center space-y-4">
@@ -626,6 +891,7 @@ export function RepositoriesPage() {
 
       {/* TAB 2: Monitored in IncidentIQ */}
       {activeTab === 'monitored' && (
+
         <div className="space-y-4">
           {monLoading && monitoredRepos.length === 0 ? (
             <SkeletonLoader rows={3} />
@@ -675,14 +941,59 @@ export function RepositoriesPage() {
                     </div>
                     <div>
                       <span className="text-gray-500 block text-[10px] uppercase">Status</span>
-                      <span className="text-emerald-400 font-medium">Monitoring</span>
+                      {repo.monitoringEnabled ? (
+                        <span className="text-emerald-400 font-medium">Monitoring Active</span>
+                      ) : (
+                        <span className="text-gray-400 font-medium">Monitoring Paused</span>
+                      )}
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between text-[11px] text-gray-400 pt-1">
-                    <span className="flex items-center gap-1.5 text-emerald-400 font-medium">
-                      <CheckCircle2 className="h-3.5 w-3.5" /> Deployment Correlation Active
-                    </span>
+                  <div className="space-y-2 text-[11px] text-gray-400">
+                    <div className="flex items-center justify-between">
+                      <span>Last Scan</span>
+                      <span className="text-gray-200">{repo.lastScan ? new Date(repo.lastScan).toLocaleString() : 'Never'}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Vercel Project</span>
+                      <span className="text-gray-200">{repo.vercelProjectName || 'Not linked'}</span>
+                    </div>
+                    <div>
+                      <label className="block mb-1">Deployment URL</label>
+                      <input
+                        type="text"
+                        placeholder="https://your-app.vercel.app"
+                        value={deploymentUrls[repo.id] ?? repo.vercelDeploymentUrl ?? ''}
+                        onChange={(e) => setDeploymentUrls((prev) => ({ ...prev, [repo.id]: e.target.value }))}
+                        className="w-full bg-white/[0.04] border border-white/[0.1] rounded-lg px-3 py-2 text-white text-[12px] outline-none focus:border-cyan-500"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between pt-1">
+                      {repo.monitoringEnabled ? (
+                        <span className="flex items-center gap-1.5 text-emerald-400 font-medium">
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Deployment Correlation Active
+                        </span>
+                      ) : (
+                        <span className="text-gray-500">Monitoring paused</span>
+                      )}
+                      {repo.monitoringEnabled ? (
+                        <button
+                          onClick={() => handleStopMonitoring(repo)}
+                          disabled={monitoringBusy[repo.id]}
+                          className="px-3 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 text-xs font-semibold transition-colors disabled:opacity-50"
+                        >
+                          {monitoringBusy[repo.id] ? 'Stopping...' : 'Stop Monitoring'}
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleStartMonitoring(repo)}
+                          disabled={monitoringBusy[repo.id]}
+                          className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold transition-colors disabled:opacity-50"
+                        >
+                          {monitoringBusy[repo.id] ? 'Starting...' : 'Start Monitoring'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -693,12 +1004,12 @@ export function RepositoriesPage() {
 
       {/* TAB 3: Live Deep Repository Details */}
       {activeTab === 'details' && selectedRepo && (
+
         <div className="space-y-6">
           <div className="flex items-center justify-between bg-white/[0.02] p-4 rounded-xl border border-white/[0.06]">
             <div>
               <h2 className="text-base font-bold text-white flex items-center gap-2">
-                <Github className="h-4 w-4 text-cyan-400" />
-                {selectedRepo.owner}/{selectedRepo.name}
+                <Github className="h-4 w-4 text-cyan-400" /> {selectedRepo.owner}/{selectedRepo.name}
               </h2>
               <span className="text-[11px] text-gray-400">Live GitHub API telemetry and activity feed</span>
             </div>
@@ -818,151 +1129,207 @@ export function RepositoriesPage() {
         </div>
       )}
 
-      {/* TAB 4: Webhook Timeline */}
-      {activeTab === 'timeline' && (
-        <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-6 space-y-4">
-          <div className="flex items-center justify-between pb-2 border-b border-white/[0.06]">
-            <div>
-              <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                <Clock className="h-4 w-4 text-cyan-400" /> Real-time Webhook Activity Timeline
-              </h3>
-              <p className="text-[11px] text-gray-400">Events received via authenticated GitHub Webhook payloads</p>
-            </div>
-            <button
-              onClick={fetchTimeline}
-              className="px-3 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-xs text-gray-200 flex items-center gap-1.5"
-            >
-              <RefreshCw className={cn('h-3.5 w-3.5', timelineLoading && 'animate-spin')} /> Refresh
-            </button>
-          </div>
+          {/* TAB 4: Webhook Timeline */}
+          {activeTab === 'timeline' && (
 
-          {timelineEvents.length === 0 ? (
-            <EmptyState
-              title="No webhook events received yet"
-              description="Point your GitHub repository or GitHub App Webhooks to /api/github-webhooks/webhook to stream live deployment, push, and PR activity."
-            />
-          ) : (
-            <div className="space-y-3">
-              {timelineEvents.map((evt) => (
-                <div
-                  key={evt.id}
-                  className="p-3.5 rounded-xl border border-white/[0.04] bg-white/[0.02] flex items-start justify-between gap-4"
-                >
-                  <div className="flex items-start gap-3">
-                    <div className="h-8 w-8 rounded-lg bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                      <Activity className="h-4 w-4 text-cyan-400" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-semibold text-white">{evt.summary}</p>
-                      <span className="text-[11px] text-gray-400 font-mono">Repo: {evt.repository}</span>
-                    </div>
-                  </div>
-                  <span className="text-[10px] text-gray-500 whitespace-nowrap">
-                    {new Date(evt.timestamp).toLocaleTimeString()}
-                  </span>
+            <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-6 space-y-4">
+              <div className="flex items-center justify-between pb-2 border-b border-white/[0.06]">
+                <div>
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                    <Clock className="h-4 w-4 text-cyan-400" /> Real-time Webhook Activity Timeline
+                  </h3>
+                  <p className="text-[11px] text-gray-400">Events received via authenticated GitHub Webhook payloads</p>
                 </div>
-              ))}
+                <button
+                  onClick={fetchTimeline}
+                  className="px-3 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-xs text-gray-200 flex items-center gap-1.5"
+                >
+                  <RefreshCw className={cn('h-3.5 w-3.5', timelineLoading && 'animate-spin')} /> Refresh
+                </button>
+              </div>
+
+              {timelineEvents.length === 0 ? (
+                <EmptyState
+                  title="No webhook events received yet"
+                  description="Point your GitHub repository or GitHub App Webhooks to /api/github-webhooks/webhook to stream live deployment, push, and PR activity."
+                />
+              ) : (
+                <div className="space-y-3">
+                  {timelineEvents.map((evt) => (
+                    <div
+                      key={evt.id}
+                      className="p-3.5 rounded-xl border border-white/[0.04] bg-white/[0.02] flex items-start justify-between gap-4"
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="h-8 w-8 rounded-lg bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
+                          <Activity className="h-4 w-4 text-cyan-400" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-semibold text-white">{evt.summary}</p>
+                          <span className="text-[11px] text-gray-400 font-mono">Repo: {evt.repository}</span>
+                        </div>
+                      </div>
+                      <span className="text-[10px] text-gray-500 whitespace-nowrap">
+                        {new Date(evt.timestamp).toLocaleTimeString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* GitHub Account Connect Modal */}
+          {modalOpen && (
+
+            <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+              <div className="bg-[#161b22] border border-white/[0.1] rounded-2xl p-6 w-full max-w-lg space-y-5 shadow-2xl">
+                <div className="flex items-center gap-3">
+                  <div className="h-10 w-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center">
+                    <Github className="h-5 w-5 text-cyan-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-white">Connect GitHub Integration</h3>
+                    <p className="text-xs text-gray-400">Authenticate with GitHub Personal Access Token or OAuth</p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleConnectGitHub} className="space-y-4">
+                  <div>
+                    <label className="text-xs text-gray-300 block mb-1.5 font-medium">
+                      GitHub Personal Access Token (classic or fine-grained)
+                    </label>
+                    <input
+                      type="password"
+                      placeholder="ghp_... or github_pat_..."
+                      value={tokenInput}
+                      onChange={(e) => setTokenInput(e.target.value)}
+                      className="w-full bg-white/[0.04] border border-white/[0.1] rounded-lg px-3.5 py-2.5 text-white text-xs outline-none focus:border-cyan-400 font-mono"
+                      required
+                    />
+                    <span className="text-[11px] text-gray-500 mt-1 block">
+                      Permissions required: <code className="text-gray-400">repo</code> (Full repository access) or read-only repository metadata. Token is stored securely in backend session memory.
+                    </span>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setModalOpen(false)}
+                      className="px-4 py-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] text-gray-300 text-xs font-semibold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={connectingGh}
+                      className="px-5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold disabled:opacity-50 transition-colors flex items-center gap-1.5"
+                    >
+                      {connectingGh ? (
+                        <>
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" /> Verifying...
+                        </>
+                      ) : (
+                        'Authorize & Discover'
+                      )}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* Vercel PAT Connect Modal */}
+          {vercelPatModalOpen && (
+            <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+              <div className="bg-[#161b22] border border-white/[0.1] rounded-2xl p-6 w-full max-w-lg space-y-5 shadow-2xl">
+                <div className="flex items-center gap-3">
+                  <div className="h-10 w-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center">
+                    <Globe className="h-5 w-5 text-cyan-400" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-white">Connect Vercel PAT</h3>
+                    <p className="text-xs text-gray-400">Connect with a Vercel Personal Access Token. It is encrypted and stored server-side; reconnecting replaces the saved token.</p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleConnectVercelPAT} className="space-y-4">
+                  <div>
+                    <label className="text-xs text-gray-300 block mb-1.5 font-medium">
+                      Vercel Personal Access Token
+                    </label>
+                    <input
+                      type="password"
+                      placeholder="vercel token..."
+                      value={vercelPatInput}
+                      onChange={(e) => setVercelPatInput(e.target.value)}
+                      className="w-full bg-white/[0.04] border border-white/[0.1] rounded-lg px-3.5 py-2.5 text-white text-xs outline-none focus:border-cyan-400 font-mono"
+                      required
+                    />
+                    <span className="text-[11px] text-gray-500 mt-1 block">
+                      Create a token in Vercel under Settings, then paste it here. Existing Vercel projects are auto-matched to tracked repositories.
+                    </span>
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setVercelPatModalOpen(false)}
+                      className="px-4 py-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] text-gray-300 text-xs font-semibold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={connectingVercelPat}
+                      className="px-5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold disabled:opacity-50"
+                    >
+                      {connectingVercelPat ? 'Connecting...' : 'Save & Connect'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* Manual Add URL Modal */}
+          {manualModalOpen && (
+
+            <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+              <div className="bg-[#161b22] border border-white/[0.1] rounded-xl p-6 w-full max-w-md space-y-4 shadow-2xl">
+                <h3 className="text-sm font-bold text-white">Manually Add GitHub URL</h3>
+                <form onSubmit={handleManualConnect} className="space-y-4">
+                  <div>
+                    <label className="text-[12px] text-gray-400 block mb-1">GitHub URL</label>
+                    <input
+                      type="text"
+                      placeholder="https://github.com/org/repo"
+                      value={manualUrl}
+                      onChange={(e) => setManualUrl(e.target.value)}
+                      className="w-full bg-white/[0.04] border border-white/[0.1] rounded-lg px-3 py-2 text-white text-[13px] outline-none focus:border-cyan-500"
+                      required
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setManualModalOpen(false)}
+                      className="px-4 py-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-gray-300 text-[13px]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={manualSubmitting}
+                      className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-black font-bold text-[13px] disabled:opacity-50"
+                    >
+                      {manualSubmitting ? 'Registering...' : 'Register'}
+                    </button>
+                  </div>
+                </form>
+              </div>
             </div>
           )}
         </div>
-      )}
-
-      {/* GitHub Account Connect Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#161b22] border border-white/[0.1] rounded-2xl p-6 w-full max-w-lg space-y-5 shadow-2xl">
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center">
-                <Github className="h-5 w-5 text-cyan-400" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-white">Connect GitHub Integration</h3>
-                <p className="text-xs text-gray-400">Authenticate with GitHub Personal Access Token or OAuth</p>
-              </div>
-            </div>
-
-            <form onSubmit={handleConnectGitHub} className="space-y-4">
-              <div>
-                <label className="text-xs text-gray-300 block mb-1.5 font-medium">
-                  GitHub Personal Access Token (classic or fine-grained)
-                </label>
-                <input
-                  type="password"
-                  placeholder="ghp_... or github_pat_..."
-                  value={tokenInput}
-                  onChange={(e) => setTokenInput(e.target.value)}
-                  className="w-full bg-white/[0.04] border border-white/[0.1] rounded-lg px-3.5 py-2.5 text-white text-xs outline-none focus:border-cyan-400 font-mono"
-                  required
-                />
-                <span className="text-[11px] text-gray-500 mt-1 block">
-                  Permissions required: <code className="text-gray-400">repo</code> (Full repository access) or read-only repository metadata. Token is stored securely in backend session memory.
-                </span>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] text-gray-300 text-xs font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={connectingGh}
-                  className="px-5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold disabled:opacity-50 transition-colors flex items-center gap-1.5"
-                >
-                  {connectingGh ? (
-                    <>
-                      <RefreshCw className="h-3.5 w-3.5 animate-spin" /> Verifying...
-                    </>
-                  ) : (
-                    'Authorize & Discover'
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Manual Add URL Modal */}
-      {manualModalOpen && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#161b22] border border-white/[0.1] rounded-xl p-6 w-full max-w-md space-y-4 shadow-2xl">
-            <h3 className="text-sm font-bold text-white">Manually Add GitHub URL</h3>
-            <form onSubmit={handleManualConnect} className="space-y-4">
-              <div>
-                <label className="text-[12px] text-gray-400 block mb-1">GitHub URL</label>
-                <input
-                  type="text"
-                  placeholder="https://github.com/org/repo"
-                  value={manualUrl}
-                  onChange={(e) => setManualUrl(e.target.value)}
-                  className="w-full bg-white/[0.04] border border-white/[0.1] rounded-lg px-3 py-2 text-white text-[13px] outline-none focus:border-cyan-500"
-                  required
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setManualModalOpen(false)}
-                  className="px-4 py-2 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] text-gray-300 text-[13px]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={manualSubmitting}
-                  className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-600 text-black font-bold text-[13px] disabled:opacity-50"
-                >
-                  {manualSubmitting ? 'Registering...' : 'Register'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+      );
 }

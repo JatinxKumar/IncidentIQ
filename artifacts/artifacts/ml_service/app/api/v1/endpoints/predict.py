@@ -171,18 +171,12 @@ async def predict_anomaly(request: PredictionRequest) -> SuccessResponse:
         prediction = int(model['model'].predict(features_df)[0])
         probabilities = model['model'].predict_proba(features_df)[0]
         
-        # Handle both binary and multi-class probability arrays
-        if probabilities.ndim == 1:
-            # Single class model (e.g., all-anomaly training data)
-            confidence = float(probabilities[0])
-            probability_normal = 0.0
-            probability_anomaly = float(probabilities[0])
-        else:
-            # Binary classification with two classes
-            confidence = float(probabilities[prediction])
-            probability_normal = float(probabilities[0])
-            probability_anomaly = float(probabilities[1])
-        
+        # predict_proba columns follow classes_, including single-class models.
+        scores = dict(zip(model['model'].classes_, probabilities))
+        confidence = float(scores[prediction])
+        probability_normal = float(scores.get(0, 0))
+        probability_anomaly = float(scores.get(1, 0))
+
         # Determine anomaly status
         anomaly_status = "anomaly" if prediction == 1 else "normal"
         

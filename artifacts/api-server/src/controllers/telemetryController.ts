@@ -1,78 +1,104 @@
 import { Request, Response } from 'express';
 import { db } from '@workspace/db';
-import { telemetryTable } from '@workspace/db/schema';
-import { eq, desc } from 'drizzle-orm';
+import { telemetryTable, repositoriesTable } from '@workspace/db/schema';
+import { eq, desc, and } from 'drizzle-orm';
 import { z } from 'zod';
+import { publishTelemetry, subscribeTelemetry } from '../services/telemetryStreamService.js';
 
-// Schema for telemetry validation
+// Schema for telemetry validation.
+// Nullable fields mean the source genuinely cannot measure that metric
+// (for example CPU/memory/request-rate for uptime-only static-site checks).
+// Null is persisted and displayed as N/A; it is never fabricated as 0.
 export const telemetrySchema = z.object({
   repositoryId: z.string().uuid().optional(),
-  cpuUsage: z.number().min(0).max(100),
-  memoryUsage: z.number().min(0).max(100),
-  diskUsage: z.number().min(0).max(100),
+  cpuUsage: z.number().min(0).max(100).nullable().optional(),
+  memoryUsage: z.number().min(0).max(100).nullable().optional(),
+  diskUsage: z.number().min(0).max(100).nullable().optional(),
   networkLatency: z.number().min(0),
-  requestRate: z.number().min(0),
+  requestRate: z.number().min(0).nullable().optional(),
   errorRate: z.number().min(0).max(1),
   responseTime: z.number().min(0),
-  httpStatus: z.number().int().min(100).max(599),
-  serviceAvailability: z.number().min(0).max(100),
-  dbConnections: z.number().min(0),
-  queryLatency: z.number().min(0),
-  cacheHitRatio: z.number().min(0).max(1),
-  restartCount: z.number().int().min(0),
+  httpStatus: z.number().int().min(100).max(599).nullable().optional(),
+  serviceAvailability: z.number().min(0).max(100).nullable().optional(),
+  dbConnections: z.number().min(0).nullable().optional(),
+  queryLatency: z.number().min(0).nullable().optional(),
+  cacheHitRatio: z.number().min(0).max(1).nullable().optional(),
+  restartCount: z.number().int().min(0).nullable().optional(),
   deploymentIndicator: z.boolean(),
   telemetrySource: z.string().max(50)
 });
 
-// POST /api/telemetry
-// Ingest telemetry data with validation, persistence, and ML prediction
-export const handleTelemetry = async (req: Request, res: Response): Promise<void> => {
+async function findOwnedRepository(repositoryId: string, userId: string) {
+  const rows = await db
+    .select()
+    .from(repositoriesTable)
+    .where(and(eq(repositoriesTable.id, repositoryId), eq(repositoriesTable.userId, userId)))
+    .limit(1);
+  return rows.length > 0 ? rows[0] : null;
+}
+
+import { detectTelemetry } from '../services/telemetryDetection.js';
+
+// POST /api/telemetry and POST /api/telemetry/agent
+// Ingest telemetry with validation, persistence, ML prediction,
+// automatic incident creation, and automatic recovery on normal readings.
+export const handleTelemetry = async (req: Request, res: Response) => {
   try {
-    // Validate and parse request body
     const validatedData = telemetrySchema.parse(req.body);
+    const userId = (req as any).user?.id as string | undefined;
 
-    // Verify repository ownership
-    // TODO: Implement proper authorization check
-    // For now, assume the user has access to the repository
+    if (validatedData.telemetrySource === 'nodejs_process_agent') {
+      if (validatedData.cpuUsage == null || validatedData.memoryUsage == null || validatedData.requestRate == null) {
+        res.status(400).json({ error: 'Validation failed', details: 'Process agent telemetry must include measured cpuUsage, memoryUsage and requestRate' });
+        return;
+      }
+    }
+    if (validatedData.telemetrySource === 'uptime_monitor') {
+      if (validatedData.httpStatus == null) {
+        res.status(400).json({ error: 'Validation failed', details: 'Uptime telemetry must include measured httpStatus' });
+        return;
+      }
+    }
 
-    // Persist telemetry
+    if (validatedData.repositoryId) {
+      if (!userId) {
+        res.status(401).json({ error: 'Unauthenticated' });
+        return;
+      }
+      const owned = await findOwnedRepository(validatedData.repositoryId, userId);
+      if (!owned) {
+        res.status(404).json({ error: 'Repository not found' });
+        return;
+      }
+    }
+
     const [telemetry] = await db
       .insert(telemetryTable)
-      .values(validatedData)
+      .values({
+        repositoryId: validatedData.repositoryId ?? null,
+        cpuUsage: validatedData.cpuUsage != null ? validatedData.cpuUsage.toFixed(2) : null,
+        memoryUsage: validatedData.memoryUsage != null ? validatedData.memoryUsage.toFixed(2) : null,
+        diskUsage: validatedData.diskUsage != null ? validatedData.diskUsage.toFixed(2) : null,
+        networkLatency: validatedData.networkLatency.toFixed(2),
+        requestRate: validatedData.requestRate != null ? validatedData.requestRate.toFixed(2) : null,
+        errorRate: validatedData.errorRate.toFixed(4),
+        responseTime: validatedData.responseTime.toFixed(2),
+        httpStatus: validatedData.httpStatus ?? null,
+        serviceAvailability: validatedData.serviceAvailability != null ? validatedData.serviceAvailability.toFixed(2) : null,
+        dbConnections: validatedData.dbConnections != null ? String(Math.round(validatedData.dbConnections)) : null,
+        queryLatency: validatedData.queryLatency != null ? validatedData.queryLatency.toFixed(2) : null,
+        cacheHitRatio: validatedData.cacheHitRatio != null ? validatedData.cacheHitRatio.toFixed(4) : null,
+        restartCount: validatedData.restartCount ?? null,
+        deploymentIndicator: validatedData.deploymentIndicator,
+        telemetrySource: validatedData.telemetrySource,
+      })
       .returning();
 
-    // Send telemetry to ML service for prediction
-    try {
-      const predictionResponse = await fetch('http://localhost:8002/api/v1/predict', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(validatedData),
-      });
+    publishTelemetry(telemetry);
 
-      if (!predictionResponse.ok) {
-        throw new Error(`ML service error: ${predictionResponse.status}`);
-      }
-
-      const prediction = await predictionResponse.json();
-
-      res.status(201).json({
-        message: 'Telemetry data persisted and processed',
-        id: telemetry.id,
-        createdAt: telemetry.createdAt,
-        prediction,
-      });
-    } catch (mlError) {
-      console.error('ML service error:', mlError);
-      // Still return success since telemetry was persisted
-      res.status(201).json({
-        message: 'Telemetry data persisted (ML processing failed)',
-        id: telemetry.id,
-        createdAt: telemetry.createdAt,
-        predictionError: mlError.message,
-      });
-    }
+    const decision = userId ? await detectTelemetry(telemetry, userId) : {};
+    res.status(201).json({ message: 'Telemetry data persisted and processed',
+      id: telemetry.id, createdAt: telemetry.createdAt, ...decision });
   } catch (error) {
     if (error instanceof z.ZodError) {
       res.status(400).json({
@@ -88,22 +114,32 @@ export const handleTelemetry = async (req: Request, res: Response): Promise<void
   }
 };
 
-// GET /api/telemetry/recent
-// Retrieve recent telemetry for a repository
-export const getRecentTelemetry = async (req: Request, res: Response): Promise<void> => {
+// GET /api/telemetry/recent/:repositoryId
+// Historical telemetry for repository-specific graphs (newest first).
+export const getRecentTelemetry = async (req: Request, res: Response) => {
   try {
     const repositoryId = z.string().uuid().parse(req.params.repositoryId);
+    const userId = (req as any).user?.id as string | undefined;
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthenticated' });
+      return;
+    }
+    const owned = await findOwnedRepository(repositoryId, userId);
+    if (!owned) {
+      res.status(404).json({ error: 'Repository not found' });
+      return;
+    }
+    let limit = 100;
+    const rawLimit = Number(req.query.limit);
+    if (Number.isFinite(rawLimit) && rawLimit > 0) limit = Math.floor(rawLimit);
+    if (limit > 500) limit = 500;
 
-    // Verify repository ownership
-    // TODO: Implement proper authorization check
-
-    // Get recent telemetry (last 100 records)
     const telemetry = await db
       .select()
       .from(telemetryTable)
       .where(eq(telemetryTable.repositoryId, repositoryId))
       .orderBy(desc(telemetryTable.createdAt))
-      .limit(100);
+      .limit(limit);
 
     res.status(200).json(telemetry);
   } catch (error) {
@@ -116,6 +152,50 @@ export const getRecentTelemetry = async (req: Request, res: Response): Promise<v
       res.status(500).json({
         error: 'Failed to fetch telemetry data'
       });
+    }
+  }
+};
+
+// GET /api/telemetry/stream/:repositoryId
+// Server-Sent Events live stream of newly persisted telemetry rows.
+export const streamTelemetry = async (req: Request, res: Response) => {
+  try {
+    const repositoryId = z.string().uuid().parse(req.params.repositoryId);
+    const userId = (req as any).user?.id as string | undefined;
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthenticated' });
+      return;
+    }
+    const owned = await findOwnedRepository(repositoryId, userId);
+    if (!owned) {
+      res.status(404).json({ error: 'Repository not found' });
+      return;
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    res.write('event: ready\ndata: ' + JSON.stringify({ repositoryId }) + '\n\n');
+
+    const unsubscribe = subscribeTelemetry(repositoryId, (row: any) => {
+      res.write('event: telemetry\ndata: ' + JSON.stringify(row) + '\n\n');
+    });
+    const heartbeat = setInterval(() => {
+      res.write(': heartbeat\n\n');
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      res.status(400).json({ error: 'Invalid repository ID' });
+    } else {
+      console.error('Error streaming telemetry:', error);
+      if (!res.headersSent) res.status(500).json({ error: 'Failed to stream telemetry' });
     }
   }
 };

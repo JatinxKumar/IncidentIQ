@@ -85,7 +85,8 @@ export function verifySignature(signature: string | undefined, payload: any): bo
         return false;
     }
 
-    const secret = process.env.GITHUB_WEBHOOK_SECRET || 'default-secret-change-in-production';
+    const secret = process.env.GITHUB_WEBHOOK_SECRET;
+    if (!secret) return false;
     const hmac = crypto.createHmac('sha256', secret);
     const content = typeof payload === 'string' ? payload : JSON.stringify(payload);
     const digest = 'sha256=' + hmac.update(content).digest('hex');
